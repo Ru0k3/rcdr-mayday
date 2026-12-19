@@ -189,6 +189,8 @@ Phase94 live, 1 control-plane + 2 workers: 32 samples over
 Burst WARN mid-rollout was 0.501s exact, no duplicate.
 Raising maxUnavailable above 1 is UNTESTED.
 On a small cluster it can open a zero-agent gap (Phase94).
+Render now fails unless you ack it (phase99 leg C):
+`--set agent.allowRollingUpdateMaxUnavailableAbove1=true`.
 Raise `minReadySeconds` toward 10 if you want a bad agent to
 roll even more slowly (advice, not a measured claim).
 
@@ -203,6 +205,10 @@ Admission, RBAC, Lease, Secrets, Deployment, DaemonSet go.
 The namespace stays. Helm never deletes a `--create-namespace`
 namespace. Delete it yourself if it was only for RCDR (Phase91).
 Writer Pod annotations also stay. They are on your Pods.
+Remove them yourself if you want them gone (per namespace):
+`kubectl -n <ns> annotate pods -l rcdr.io/target=true rcdr.io/warned-`
+No cleanup Job is shipped: it would need a kubectl image or new
+code plus patch rights after uninstall. One command is smaller.
 
 One old-chart note: upgrading from chart 0.3.0 needs the
 DaemonSet deleted once. Its selector gained a label (Phase91).
@@ -246,10 +252,14 @@ Delete one Pod at a time if you must restart agents by hand.
   burst WARN 0.521s exact (Phase92). A real cluster node join
   is still UNTESTED. The kind manual join was blocked by a
   kind artifact, not by RCDR (Phase92).
-- `targetNamespaces`: listing other namespaces does not grant
-  RBAC there. The Role covers the install namespace only
-  (Phase94 values). Multi-namespace watching needs extra RBAC
-  the chart does not render. Do not claim it works by value alone.
+- `targetNamespaces`: listing other namespaces alone grants no
+  RBAC there. Set `rbac.createTargetNamespaceRoles=true` (phase99
+  leg C) and the chart renders a least-privilege Role+RoleBinding
+  (pods list/watch/patch, +get in CSR mode) for the controller in
+  each extra namespace. Default is false: no silent privilege.
+  You need RBAC-create rights in those namespaces. Also set
+  `agent.allowNamespace` to the same comma list, or those
+  namespaces get estimator totals only, not exact.
 - Resources default: requests 5m CPU, 16Mi memory. Limits
   200m CPU, 96Mi memory, 256Mi ephemeral-storage, for both
   controller and agent (Phase96 values). Measured use is in
@@ -309,3 +319,19 @@ restricted-v2 and similar SCCs were not usable for this agent shape.
 Verdict: exact agent tier does not run in a default sandbox project.
 It needs a cluster admin to grant a suitable SCC, for example hostaccess or a custom SCC.
 Without that grant, use estimator tier.
+
+## OpenShift sandbox / restricted SCC (phase99)
+
+Exact agent does not run there (SCC denied live, see DRAWBACKS).
+Estimator-only shape that passes pod-spec checks:
+
+```sh
+helm install rcdr ./chart/rcdr -n <project> --wait \
+  --set agent.enabled=false --set admission.enabled=false \
+  --set controller.priorityClassName="" --set controller.replicas=1 \
+  --set controller.runAsUser="" --set rbac.createClusterRole=false
+```
+
+Plain limit: without an admin pre-grant of `nodes` list plus
+`nodes/proxy` get, the estimator gets no summary data and cannot
+warn. Pod runs is not protection. Live sandbox install UNTESTED.

@@ -17,13 +17,15 @@ reinstall/upgrade with the fallback:
   --set controller.priorityClassName="" --set agent.priorityClassName=""
 (cluster default, eviction risk returns) or set both to your own
 PriorityClass name. The chart cannot auto-fallback: it cannot see
-your admission policy. Fallback live install pending (leg A).
+your admission policy. Fallback live install PASS on kind
+(leg A2: "" WARN exact 0.377s, own low class 0.285s, f0/m0/dup0);
+fallback does not survive a DiskPressure node (leg A evictions).
 k8s floor: >=1.30 full chart; stock 1.28/1.29 needs admission.enabled=false
 (no warned guard) or the ValidatingAdmissionPolicy feature gate.
 Stock 1.28.15 guard-off exact + estimator live-proven (phase97 leg B).
 
 ONE-COMMAND INSTALL (what this was):
-  helm install rcdr ./chart/rcdr -n rcdr-system --create-namespace
+  helm install rcdr ./chart/rcdr -n rcdr-system --create-namespace --wait
 No namespace label step (guard matches namespace name), no secret
 step (chart generates token/key/CAs, reuses them on upgrade),
 agent identity {{ .Values.agent.identity }} (perNodeCSR = per-node cert
@@ -78,3 +80,7 @@ and DaemonSet are chart-owned and go with the release. The namespace
 itself stays (Helm never deletes --create-namespace namespaces);
 delete it yourself if it was only for RCDR.
   helm uninstall rcdr -n {{ include "rcdr.ns" . }}
+Writer rcdr.io/warned annotations stay on your Pods; remove per ns:
+  kubectl -n <ns> annotate pods -l rcdr.io/target=true rcdr.io/warned-
+Multi-namespace: rbac.createTargetNamespaceRoles=true renders the
+extra Roles (default off); agent.allowNamespace = same comma list.

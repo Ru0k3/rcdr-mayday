@@ -1,15 +1,23 @@
-# rcdr Helm chart (phase96, chart 0.7.2)
+# rcdr Helm chart (phase99 leg C, chart 0.7.5)
 
 One-command install, fresh namespace, nothing to pre-create:
 
 ```sh
-helm install rcdr ./chart/rcdr -n rcdr-system --create-namespace
+helm install rcdr ./chart/rcdr -n rcdr-system --create-namespace --wait
 ```
 
-Images `rcdr-go-ctrl:96` / `rcdr-go-agent:96` must be pullable by the
-cluster first (build + push/load, or `--set controller.image...` /
-`agent.image...`). That is the only prerequisite. v0.1 unchanged,
-nothing posted/pushed. Serverless exact excluded. OpenShift SCC tested, denied in sandbox.
+Use `--wait`: without it Helm can exit 0 with 0 Pods if
+admission blocks the Pods (phase97 leg A). Default images
+pull from public GHCR (published phase98, anonymous pull +
+digest-pinned install live-proven). Pin digests, or build
+from the repo Dockerfiles and `--set controller.image...` /
+`agent.image...` to your own registry.
+Phase99 leg C: `rbac.createTargetNamespaceRoles=true` renders
+least-privilege Role+Binding in each extra targetNamespace;
+`agent.rollingUpdateMaxUnavailable>1` needs explicit ack
+`agent.allowRollingUpdateMaxUnavailableAbove1=true`;
+`helm template` output carries a DO-NOT-SHARE secret warning.
+v0.1 unchanged. Serverless exact excluded. OpenShift SCC tested, denied in sandbox.
 
 What phase91 changed vs phase90 chart (v0.2.0 → v0.3.0):
 
@@ -208,9 +216,16 @@ ranges fail loud. Live proof: phase91 REPORT.md (kind rcdr91h).
 - Fallback: `--set controller.priorityClassName="" --set
   agent.priorityClassName=""` (cluster default, eviction risk
   returns) or both set to your own PriorityClass name.
-  Fallback live install is PENDING: the leg A attempt timed out
-  on node DiskPressure evictions, not on priority. Do not read
-  this section as a live fallback PASS.
+  Fallback live install PASS (phase97 leg A2, disposable
+  kind, restricted installer SA, VAP denying `system-*`,
+  clean nodes): default install with `--wait` failed loud
+  (rc1, 0 Pods, 20 FailedCreate). Fallback `""` installed
+  in 12.26s, all Pods priority 0, burst WARN exact 0.377s,
+  near 15MiB silent. Upgrade to own low class (value 1000)
+  installed in 15.01s, second burst WARN exact 0.285s.
+  Totals false 0, missed 0, duplicate 0. Limit: this does
+  not prove fallback survival on a DiskPressure node.
+  Leg A proved the opposite there: fallback Pods evicted.
 
 ## OpenShift SCC live verdict (19 Dec 2026)
 

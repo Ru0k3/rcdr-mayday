@@ -82,3 +82,9 @@ It needs a cluster admin to grant a suitable SCC, for example hostaccess or a cu
 Without that grant, use estimator tier.
 Estimator warning is slower and delay is proof-bound in burst shapes.
 Serverless exact counting stays excluded and proof-bound.
+
+## License
+
+RCDR is under the Apache License 2.0. See the LICENSE file.
+You can use it, change it, and ship it, even at work. Keep the
+license notice when you pass it on. There is no warranty.

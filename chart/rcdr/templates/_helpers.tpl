@@ -6,6 +6,15 @@
 {{- define "rcdr.targetNamespaces" -}}
 {{- if .Values.targetNamespaces -}}{{- .Values.targetNamespaces | join "," -}}{{- else -}}{{- include "rcdr.ns" . -}}{{- end -}}
 {{- end -}}
+{{- /* Phase99 leg C: guard covers install + target namespaces,
+       deduped. Without this, forge in a target ns was unguarded. */ -}}
+{{- define "rcdr.guardNamespaces" -}}
+{{- $seen := dict -}}{{- $out := list -}}
+{{- range $ns := concat (list (include "rcdr.ns" .)) (.Values.targetNamespaces | default list) -}}
+{{- if not (hasKey $seen $ns) -}}{{- $_ := set $seen $ns true -}}{{- $out = append $out $ns -}}{{- end -}}
+{{- end -}}
+{{- $out | join "," -}}
+{{- end -}}
 {{- define "rcdr.allowNamespace" -}}
 {{- .Values.agent.allowNamespace | default (include "rcdr.ns" .) -}}
 {{- end -}}

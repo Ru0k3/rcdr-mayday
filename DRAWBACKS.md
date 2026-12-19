@@ -1,4 +1,4 @@
-# RCDR drawbacks (chart 0.7.4, phase97)
+# RCDR drawbacks (chart 0.7.5, phase99 leg C)
 
 Date: 19 Dec 2026. Simple English. Short sentences.
 Ranked by user care. Top = user cares most.
@@ -112,21 +112,26 @@ No social post was made for this storage push.
    is cluster setup, not chart state (Phase94). Token-auth and
    OS-store CA routes are proven (Phase95); real cloud token
    registries are UNTESTED.
-3. **Multi-namespace watching needs RBAC you add.** Listing
-   `targetNamespaces` grants nothing. Role covers install
-   namespace only (Phase96 values). User care: medium if
-   they watch many namespaces from one install.
+3. **Multi-namespace watching: helper added, opt-in.** Listing
+   `targetNamespaces` alone still grants nothing (no silent
+   privilege). `rbac.createTargetNamespaceRoles=true` renders
+   least-privilege Role+Binding per extra namespace (phase99
+   leg C, render-tested + live holdout99 multi-ns exact WARN 0.75s, forge denied both ns;
+   Installer needs RBAC-create rights there, and
+   `agent.allowNamespace` must list them for exact totals.
    Also plain: controller ClusterRole has `nodes list` plus
    `nodes/proxy get` in every tier (kubelet summary, metadata
    only). CSR get/list cannot be resourceName-scoped
    (Phase96 leg B audit; now in README and INSTALL).
 4. **Namespace and annotations stay after uninstall.**
    Namespace stays (Phase91). Writer annotations stay.
-   One command removes chart objects. Cleanup of those two
-   is manual. User care: low.
-5. **`helm template` output holds real secrets.** Do not
-   share or commit it (Phase91). User care: low if told.
-   We tell them in INSTALL.md.
+   One command removes chart objects. Cleanup command is now
+   in INSTALL.md and NOTES (phase99 leg C). No cleanup Job:
+   it would need a kubectl image or new code plus patch
+   rights after uninstall. User care: low.
+5. **`helm template` output holds real secrets.** Output now
+   carries a DO-NOT-SHARE warning (phase99 leg C), plus
+   INSTALL.md. Still real secrets. User care: low if told.
 
 ## D. Remaining - UNTESTED. Do not claim. Test or stay silent.
 
@@ -140,7 +145,9 @@ No social post was made for this storage push.
    the user sets `""` or their own class. That path is
    UNTESTED (Phase96 leg B/C).
 4. `rollingUpdateMaxUnavailable` above 1. Proof covers 1
-   only (Phase94). Above 1 can gap exact tier.
+   only (Phase94). Above 1 can gap exact tier. Render now
+   fails without explicit ack (phase99 leg C), so the risk
+   is never silent. Above-1 live behaviour stays UNTESTED.
 5. Real cluster node join. Untaint pickup passes (Phase92).
    Manual kind join was blocked by a kind artifact.
    Real join is UNTESTED.

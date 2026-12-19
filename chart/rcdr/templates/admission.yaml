@@ -22,7 +22,8 @@
 {{- end }}
 # Admission guard for rcdr.io/warned, phase88 policy verbatim except
 # namespace / controller SA name / guard label are templated.
-# Scope: ONLY the install namespace, matched by name
+# Scope: install + targetNamespaces (phase99 leg C; before, target
+# namespaces had no forge guard), matched by name
 # (kubernetes.io/metadata.name, set by k8s itself, immutable) +
 # matchCondition. Phase91 removed the app guard label: no label step,
 # no silent-off trap if a label is removed. objectSelector is deliberately empty
@@ -47,8 +48,8 @@ spec:
       resources: ["pods", "pods/status", "pods/ephemeralcontainers"]
       scope: Namespaced
   matchConditions:
-  - name: only-install-namespace
-    expression: "request.namespace == '{{ include "rcdr.ns" . }}'"
+  - name: only-guarded-namespaces
+    expression: "request.namespace in [{{ range $i, $ns := splitList "," (include "rcdr.guardNamespaces" .) }}{{ if $i }}, {{ end }}'{{ $ns }}'{{ end }}]"
   variables:
   - name: isController
     expression: >-
@@ -126,6 +127,6 @@ spec:
       matchExpressions:
       - key: kubernetes.io/metadata.name
         operator: In
-        values: [{{ include "rcdr.ns" . | quote }}]
+        values: [{{ range $i, $ns := splitList "," (include "rcdr.guardNamespaces" .) }}{{ if $i }}, {{ end }}{{ $ns | quote }}{{ end }}]
     objectSelector: {}
 {{- end }}

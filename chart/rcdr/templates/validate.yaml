@@ -65,6 +65,15 @@
 {{- if lt (int .Values.agent.rollingUpdateMaxUnavailable) 1 -}}
 {{- fail "agent.rollingUpdateMaxUnavailable must be >= 1 (1 = one node at a time, live-proven no zero-agent gap; larger can gap small clusters)" -}}
 {{- end -}}
+{{- if and (gt (int .Values.agent.rollingUpdateMaxUnavailable) 1) (not .Values.agent.allowRollingUpdateMaxUnavailableAbove1) -}}
+{{- fail "agent.rollingUpdateMaxUnavailable > 1 is UNTESTED (proof covers 1, phase94) and can gap the exact tier on small clusters; set agent.allowRollingUpdateMaxUnavailableAbove1=true to ack" -}}
+{{- end -}}
+{{- /* Phase99 leg C: target namespace names fail loud at render. */ -}}
+{{- range $ns := .Values.targetNamespaces -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (printf "%v" $ns)) -}}
+{{- fail (printf "targetNamespaces entry %q must be a valid namespace name (DNS label)" $ns) -}}
+{{- end -}}
+{{- end -}}
 {{- if or (lt (int .Values.agent.minReadySeconds) 0) (gt (int .Values.agent.minReadySeconds) 300) -}}
 {{- fail "agent.minReadySeconds must be 0..300" -}}
 {{- end -}}

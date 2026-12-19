@@ -124,7 +124,9 @@ spec:
           allowPrivilegeEscalation: false
           seccompProfile: {type: RuntimeDefault}
           capabilities: {drop: [ALL]}
-          runAsUser: 65534
+{{- if .Values.controller.runAsUser }}
+          runAsUser: {{ .Values.controller.runAsUser }}
+{{- end }}
           runAsNonRoot: true
         volumeMounts:
 {{- if $enabled }}

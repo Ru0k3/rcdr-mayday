@@ -6,9 +6,11 @@
 # ONE-COMMAND INSTALL (fresh namespace,
 # generated secrets + cert, no label step, no private values file):
 #
-#   helm install rcdr ./chart/rcdr -n rcdr-system --create-namespace
+#   helm install rcdr ./chart/rcdr -n rcdr-system --create-namespace --wait
 #
-# Default images are public GHCR refs (built by .github/workflows/images.yml).
+# Use --wait (phase97 leg A: without it, Helm can exit 0 with 0 Pods).
+# Default images pull from public GHCR (published phase98, digest
+# install live-proven). Or set the image values to your own.
 # Pin digests for a fixed install: --set controller.image.digest=sha256:<hex>
 # --set agent.image.digest=sha256:<hex>. Or --set the image values to your own.
 # Everything else has a working default. v0.1 unchanged.
@@ -57,10 +59,16 @@ controller:
   # The chart cannot auto-fallback: it cannot see your admission
   # policy. Fallback: set this AND agent.priorityClassName to ""
   # (cluster default, eviction risk returns) or to your own
-  # PriorityClass name. Fallback live install: pending (phase97
-  # leg A attempt hit node DiskPressure evictions, not priority).
+  # PriorityClass name. Fallback live install PASS (phase97
+  # leg A2, kind, restricted SA, system-* denied): "" WARN exact
+  # 0.377s, own low class WARN exact 0.285s, f0/m0/dup0. Limit:
+  # fallback Pods were evicted on a DiskPressure node (leg A).
   # Same for agent below.
   priorityClassName: "system-cluster-critical"
+  # Controller UID pin. Default 65534. Set "" on OpenShift SCC
+  # restricted-v2: it allocates a per-namespace UID range and
+  # rejects pinned UIDs outside it (phase99 leg A). runAsNonRoot stays.
+  runAsUser: 65534
   # AGENT_PORT env: discovery fallback only; EndpointSlice port wins.
   agentPortFallback: 8080
   resources:
@@ -101,6 +109,9 @@ agent:
   # cluster. Raising it on a small cluster can open a zero-agent
   # exact-tier gap; the proof covers 1 only.
   rollingUpdateMaxUnavailable: 1
+  # >1 needs this explicit ack (phase99 leg C): proof covers 1 only,
+  # render fails without it so the gap risk is never silent.
+  allowRollingUpdateMaxUnavailableAbove1: false
   # Seconds a new agent must stay Ready before the next node rolls
   # (DaemonSet minReadySeconds). Default 5 (phase96 leg B; was 0 with
   # docs saying use 5-10 - default now matches the advice). Slows a
@@ -114,8 +125,8 @@ agent:
     pullPolicy: IfNotPresent
   # Service port + container port + TOTALS_PORT.
   port: 8080
-  # ALLOW_NS env. Empty = install namespace. Comma list for more;
-  # extra namespaces need controller RBAC there (not rendered).
+  # ALLOW_NS env. Empty = install namespace. Comma list for more
+  # (exact totals there); pair with targetNamespaces + rbac below.
   allowNamespace: ""
   # Extra tolerations appended to defaults (control-plane/master/
   # disk-pressure) for tainted nodes added later (phase92 audit).
@@ -134,8 +145,21 @@ agent:
     limits: {cpu: 200m, memory: 96Mi, ephemeral-storage: 256Mi}
 
 # TARGET_NAMESPACES env. Empty = [install namespace]. Listing other
-# namespaces does NOT grant RBAC there (Role covers install ns only).
+# namespaces alone grants NO RBAC there (phase99 leg C helper below).
 targetNamespaces: []
+rbac:
+  # Opt-in multi-namespace helper: render a least-privilege Role +
+  # RoleBinding (pods list/watch/patch, +get in CSR mode) for the
+  # controller SA in each targetNamespace except the install one.
+  # Default false = no silent privilege; installer needs RBAC-create
+  # rights in those namespaces. Also set agent.allowNamespace to the
+  # same comma list for exact totals there (else estimator only).
+  createTargetNamespaceRoles: false
+  # ClusterRole/Binding for nodes list + nodes/proxy (estimator
+  # summary source). Set false where tenant cannot create cluster
+  # RBAC (OpenShift sandbox, phase99 leg A): admin must pre-grant
+  # nodes/proxy get or estimator gets no data and cannot warn.
+  createClusterRole: true
 targetLabelSelector: "rcdr.io/target=true"
 
 # Mixed-rollout allow-v1 window (phase90). Default OFF. allowV1=true
