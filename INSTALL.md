@@ -298,3 +298,14 @@ Delete one Pod at a time if you must restart agents by hand.
   are in chart README; fallback live install is pending.
 - Helm versions: v3.17.3 and v4.3.3 live-proven (Phase96).
   Other Helm minors are UNTESTED.
+
+## OpenShift SCC live verdict (19 Dec 2026)
+
+Tested live in Red Hat Developer Sandbox, project `ru0k3-dev`.
+Agent probe Pod was denied by SCC admission.
+`runAsUser: 0` was invalid.
+hostPath volumes were not allowed.
+restricted-v2 and similar SCCs were not usable for this agent shape.
+Verdict: exact agent tier does not run in a default sandbox project.
+It needs a cluster admin to grant a suitable SCC, for example hostaccess or a custom SCC.
+Without that grant, use estimator tier.
