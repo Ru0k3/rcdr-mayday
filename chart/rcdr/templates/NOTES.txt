@@ -1,0 +1,80 @@
+RCDR installed: controller Deployment x{{ .Values.controller.replicas }} (leader Lease),
+{{- if .Values.agent.enabled }}agent DaemonSet (1/eligible node){{ else }}ESTIMATOR-ONLY tier (agent.enabled=false, exact tier OFF){{ end }},
+admission guard {{ if .Values.admission.enabled }}ON{{ else }}OFF{{ end }}.
+PSA: agent needs hostPath + uid0, so the default tier needs a
+privileged-PSA namespace; baseline/restricted namespaces deny agent
+Pods (use agent.enabled=false there, controller is restricted-safe).
+Namespace {{ include "rcdr.ns" . }}, prefix {{ .Values.namePrefix }}. v0.1 unchanged.
+Priority: controller/agent priorityClassName default
+system-cluster-critical (disk-pressure eviction survival, phase96).
+If admission/quota policy blocks system classes in this namespace,
+Pod creation is Forbidden but `helm install` WITHOUT --wait still
+exits 0 with 0 Pods (phase97 leg A: rc0, 0 Pods, FailedCreate
+events). Plain RBAC alone does not block system classes.
+So: install/upgrade with --wait, and always run the READY CHECK
+below. If Pods are 0 and events show priority-class Forbidden,
+reinstall/upgrade with the fallback:
+  --set controller.priorityClassName="" --set agent.priorityClassName=""
+(cluster default, eviction risk returns) or set both to your own
+PriorityClass name. The chart cannot auto-fallback: it cannot see
+your admission policy. Fallback live install pending (leg A).
+k8s floor: >=1.30 full chart; stock 1.28/1.29 needs admission.enabled=false
+(no warned guard) or the ValidatingAdmissionPolicy feature gate.
+Stock 1.28.15 guard-off exact + estimator live-proven (phase97 leg B).
+
+ONE-COMMAND INSTALL (what this was):
+  helm install rcdr ./chart/rcdr -n rcdr-system --create-namespace
+No namespace label step (guard matches namespace name), no secret
+step (chart generates token/key/CAs, reuses them on upgrade),
+agent identity {{ .Values.agent.identity }} (perNodeCSR = per-node cert
+SAN=node name via CSR signer, no agent cert Secret; shared = weaker
+opt-out, see values.yaml),
+no node name step (fieldRef). Images must be pullable:
+{{ include "rcdr.image" .Values.controller.image }} and
+{{ include "rcdr.image" .Values.agent.image }}.
+
+READY CHECK:
+  kubectl -n {{ include "rcdr.ns" . }} get deploy,ds,pods -l app={{ .Values.namePrefix }}
+  kubectl -n {{ include "rcdr.ns" . }} logs -l role=ctrl --tail=20
+  (one leader, one standby-warm{{ if .Values.agent.enabled }}, agents = eligible node count{{ end }}, no repeat errors)
+  kubectl -n {{ include "rcdr.ns" . }} get lease {{ .Values.namePrefix }}-lease
+{{- if .Values.admission.enabled }}
+  Guard proof: a non-controller patch of rcdr.io/warned must be DENIED:
+  kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding {{ .Values.namePrefix }}-warned-guard
+{{- end }}
+
+UPGRADE (policy, image, values): just helm upgrade, rolling, no
+manual Pod delete. Secrets are looked up and reused, not rotated.
+CA rotation, dual-trust window (phase93, no exact-tier gap):
+controller+agent log ca-expiry at startup, ca-expiry-warn when
+< rotation.caExpiryWarnDays (30) left; generated CAs live 365d.
+  1. Save OLD agent-ca ca.crt + OLD client-ca ca.crt PEMs.
+  2. Replace agent-ca + client-ca + ctrl-tls Secrets with NEW set,
+     helm upgrade with --set-file rotation.prevAgentCA=old-agent-ca.pem
+     --set-file rotation.prevClientCA=old-client-ca.pem
+     (lookup reuses new set; prev CAs mount as extra trust files:
+     controller trusts old OR new agent CA, agents trust old OR
+     new client CA, so either side may flip first).
+  3. Controller Deployment and agent DaemonSet roll themselves
+     (prev mounts change both templates); agents re-CSR under the
+     new CA during the DS roll. Do NOT delete all agent Pods at
+     once: that gaps the exact tier (leg C HB agents min 0);
+     if a manual restart is ever needed, delete one Pod at a time.
+  4. When all agents hold new-CA certs, drop prev trust explicitly:
+     helm upgrade ... --set rotation.prevAgentCA= --set rotation.prevClientCA=
+     (plain upgrade reuses previous values and would keep prev
+     trust; found live phase93 leg C). Prev Secrets/mounts removed.
+Estimator-only (agent.enabled=false): no CSR RBAC, no agent/client
+CA, ctrl-TLS or token Secrets; controller mounts warned-key only.
+Switching back regenerates token+CA group, warned-key reused.
+Rollback: helm rollback rcdr (secrets unchanged, same lookup-reuse).
+Switching agent.identity is NOT in-place: uninstall+reinstall.
+Upgrading from chart 0.3.0: DS selector gained a label (immutable):
+kubectl -n {{ include "rcdr.ns" . }} delete ds {{ .Values.namePrefix }}-agent once, then upgrade.
+  helm upgrade rcdr ./chart/rcdr -n {{ include "rcdr.ns" . }} --set policy.defaultWarnGrowthMiB=46
+
+UNINSTALL: one command. Admission, RBAC, Lease, Secrets, Deployment
+and DaemonSet are chart-owned and go with the release. The namespace
+itself stays (Helm never deletes --create-namespace namespaces);
+delete it yourself if it was only for RCDR.
+  helm uninstall rcdr -n {{ include "rcdr.ns" . }}

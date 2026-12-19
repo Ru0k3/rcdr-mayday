@@ -1,0 +1,71 @@
+# ServiceAccount + least-privilege RBAC (phase88 bundle + phase91 CSR).
+# Phase93 estimator strip: agent.enabled=false renders NO CSR signer
+# rules and no pods get (signer-only); nodes/proxy estimator RBAC stays.
+{{- $csrAgent := and .Values.agent.enabled (eq .Values.agent.identity "perNodeCSR") }}
+# pods patch is broader than the one annotation the controller writes;
+# the admission policy narrows it to rcdr.io/warned only.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ .Values.namePrefix }}-ctrl, namespace: {{ include "rcdr.ns" . }}, labels: {app: {{ .Values.namePrefix }}}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: {{ .Values.namePrefix }}-ctrl, namespace: {{ include "rcdr.ns" . }}, labels: {app: {{ .Values.namePrefix }}}}
+rules:
+- {apiGroups: [""], resources: [pods], verbs: [{{ if $csrAgent }}get, {{ end }}list, watch, patch]}
+{{- if .Values.agent.enabled }}
+- {apiGroups: [discovery.k8s.io], resources: [endpointslices], verbs: [list, watch]}
+{{- end }}
+- {apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, create, update]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: {{ .Values.namePrefix }}-ctrl, namespace: {{ include "rcdr.ns" . }}, labels: {app: {{ .Values.namePrefix }}}}
+subjects: [{kind: ServiceAccount, name: {{ .Values.namePrefix }}-ctrl, namespace: {{ include "rcdr.ns" . }}}]
+roleRef: {kind: Role, name: {{ .Values.namePrefix }}-ctrl, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: {{ .Values.namePrefix }}-ctrl, labels: {app: {{ .Values.namePrefix }}}}
+rules:
+# SUMMARY_MODE=real: list nodes, then GET nodes/proxy stats/summary.
+- {apiGroups: [""], resources: [nodes], verbs: [list]}
+- {apiGroups: [""], resources: [nodes/proxy], verbs: [get]}
+{{- if $csrAgent }}
+# CSR signer (leg B): approve/sign scoped to our signerName only.
+# get/list + approval/status update cannot be resourceName-scoped
+# for random CSR names; signer code denies anything not matching
+# agent SA + attested Pod/node + SAN. Labelled tradeoff.
+- {apiGroups: [certificates.k8s.io], resources: [certificatesigningrequests], verbs: [get, list]}
+- {apiGroups: [certificates.k8s.io], resources: [certificatesigningrequests/approval], verbs: [update]}
+- {apiGroups: [certificates.k8s.io], resources: [certificatesigningrequests/status], verbs: [update]}
+- {apiGroups: [certificates.k8s.io], resources: [signers], verbs: [approve, sign], resourceNames: [{{ include "rcdr.signerName" . | quote }}]}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: {{ .Values.namePrefix }}-ctrl, labels: {app: {{ .Values.namePrefix }}}}
+subjects: [{kind: ServiceAccount, name: {{ .Values.namePrefix }}-ctrl, namespace: {{ include "rcdr.ns" . }}}]
+roleRef: {kind: ClusterRole, name: {{ .Values.namePrefix }}-ctrl, apiGroup: rbac.authorization.k8s.io}
+
+{{- if and .Values.agent.enabled (eq .Values.agent.identity "perNodeCSR") }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ .Values.namePrefix }}-agent, namespace: {{ include "rcdr.ns" . }}, labels: {app: {{ .Values.namePrefix }}}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: {{ .Values.namePrefix }}-agent, labels: {app: {{ .Values.namePrefix }}}}
+rules:
+# Agent submits its own CSR, reads result, deletes it. get/delete
+# not resourceName-scoped (random per-Pod names; CSRs are public
+# material). Labelled tradeoff, leg B.
+- {apiGroups: [certificates.k8s.io], resources: [certificatesigningrequests], verbs: [create, get, delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: {{ .Values.namePrefix }}-agent, labels: {app: {{ .Values.namePrefix }}}}
+subjects: [{kind: ServiceAccount, name: {{ .Values.namePrefix }}-agent, namespace: {{ include "rcdr.ns" . }}}]
+roleRef: {kind: ClusterRole, name: {{ .Values.namePrefix }}-agent, apiGroup: rbac.authorization.k8s.io}
+{{- end }}

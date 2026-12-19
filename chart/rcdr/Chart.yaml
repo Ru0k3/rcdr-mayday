@@ -1,0 +1,13 @@
+apiVersion: v2
+name: rcdr
+description: >-
+  RCDR ephemeral-storage WARN controller (Deployment x2, leader
+  Lease) + node agent DaemonSet + rcdr.io/warned admission guard.
+  Phase97 leg A+B merged (leg C storage): restricted priority-class fallback documented (plain RBAC does not block system classes, admission/quota does, helm without --wait can exit 0 with 0 Pods, use --wait; fallback live install pending). Phase97 leg B: kubeVersion >=1.28 (stock 1.28.15 guard-off exact WARN 0.378s + estimator 59.671s live; default fails loud, no VAP API on stock 1.28/1.29). Phase96: admission policy apiVersion by server version (v1beta1 on 1.29 with feature gate, v1 on >=1.30, stock 1.28/1.29 fails loud), priorityClassName default system-cluster-critical (disk-pressure eviction survival), agent minReadySeconds default 5. Phase94: rolling agent restart values (rollingUpdateMaxUnavailable
+  default 1, minReadySeconds), private-registry TLS live-proven.
+  Phase93 dual-trust CA + expiry alert + estimator strip kept.
+  Per-node CSR default. v0.1 unchanged. Serverless/OpenShift excluded.
+type: application
+version: 0.7.4
+kubeVersion: ">=1.28.0-0"
+appVersion: "phase96"

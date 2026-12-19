@@ -1,0 +1,22 @@
+# Binaries and build output
+/rcdr-agent
+/rcdr-controller
+*.test
+*.out
+
+# Local secrets and rendered chart output.
+# helm template output holds real generated secrets. Never commit it.
+*.pem
+*.key
+*.crt
+*-values.yaml
+values-private.yaml
+rendered*.yaml
+.env
+.env.*
+
+# Test run leftovers
+RUN.lock
+*.log
+__pycache__/
+*.pyc

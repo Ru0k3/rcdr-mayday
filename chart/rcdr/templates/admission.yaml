@@ -1,0 +1,131 @@
+{{- if .Values.admission.enabled }}
+{{- /* phase96/97: ValidatingAdmissionPolicy v1 is GA only from k8s 1.30.
+       Stock 1.28/1.29 serves NEITHER v1 nor v1beta1 (feature gate
+       ValidatingAdmissionPolicy off by default; live proof phase96
+       leg A on 1.29.14, phase97 leg B on 1.28.15) - fail loud with
+       the fix, never silently drop the guard. 1.29 with the gate on serves v1beta1 (same spec
+       fields). Pick by server version + served APIs; offline
+       helm template reports both APIs, so --kube-version renders
+       the version that server would use. */}}
+{{- $vapApi := "" }}
+{{- if semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version }}
+{{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1beta1" }}
+{{- $vapApi = "admissionregistration.k8s.io/v1beta1" }}
+{{- end }}
+{{- else if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1" }}
+{{- $vapApi = "admissionregistration.k8s.io/v1" }}
+{{- else if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1beta1" }}
+{{- $vapApi = "admissionregistration.k8s.io/v1beta1" }}
+{{- end }}
+{{- if not $vapApi }}
+{{- fail "admission.enabled=true but this cluster serves no ValidatingAdmissionPolicy API (stock k8s 1.28/1.29: feature gate ValidatingAdmissionPolicy is off; v1 is GA from 1.30). Enable feature gate + admission plugin ValidatingAdmissionPolicy, upgrade to >=1.30, or set admission.enabled=false (rcdr.io/warned then has no admission guard)" }}
+{{- end }}
+# Admission guard for rcdr.io/warned, phase88 policy verbatim except
+# namespace / controller SA name / guard label are templated.
+# Scope: ONLY the install namespace, matched by name
+# (kubernetes.io/metadata.name, set by k8s itself, immutable) +
+# matchCondition. Phase91 removed the app guard label: no label step,
+# no silent-off trap if a label is removed. objectSelector is deliberately empty
+# (all Pods in the namespace): scoping to app-labelled Pods would let
+# unlabelled target Pods escape.
+# failurePolicy: Fail (phase88 reasoning in LEG-B-NOTES.md): a CEL bug
+# can block Pod CREATE/UPDATE in this one namespace until the Binding is
+# deleted; DELETE is not matched; rollback is deleting the Binding.
+apiVersion: {{ $vapApi }}
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Values.namePrefix }}-warned-guard
+  labels: {app: {{ .Values.namePrefix }}}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["pods", "pods/status", "pods/ephemeralcontainers"]
+      scope: Namespaced
+  matchConditions:
+  - name: only-install-namespace
+    expression: "request.namespace == '{{ include "rcdr.ns" . }}'"
+  variables:
+  - name: isController
+    expression: >-
+      request.userInfo.username ==
+      'system:serviceaccount:{{ include "rcdr.ns" . }}:{{ .Values.namePrefix }}-ctrl'
+  - name: newAnnotations
+    expression: "object.metadata.?annotations.orValue({})"
+  - name: oldAnnotations
+    expression: >-
+      request.operation == 'CREATE' ? {}
+      : oldObject.metadata.?annotations.orValue({})
+  - name: newLabels
+    expression: "object.metadata.?labels.orValue({})"
+  - name: oldLabels
+    expression: >-
+      request.operation == 'CREATE' ? {}
+      : oldObject.metadata.?labels.orValue({})
+  - name: newFinalizers
+    expression: "object.metadata.?finalizers.orValue([])"
+  - name: oldFinalizers
+    expression: >-
+      request.operation == 'CREATE' ? []
+      : oldObject.metadata.?finalizers.orValue([])
+  - name: warnedChanged
+    expression: >-
+      ('rcdr.io/warned' in variables.newAnnotations) !=
+        ('rcdr.io/warned' in variables.oldAnnotations)
+      || (('rcdr.io/warned' in variables.newAnnotations)
+        && variables.newAnnotations['rcdr.io/warned'] !=
+           variables.oldAnnotations['rcdr.io/warned'])
+  - name: otherAnnotationsSame
+    expression: >-
+      variables.newAnnotations.all(k, k == 'rcdr.io/warned'
+        || (k in variables.oldAnnotations
+          && variables.oldAnnotations[k] == variables.newAnnotations[k]))
+      && variables.oldAnnotations.all(k, k == 'rcdr.io/warned'
+        || (k in variables.newAnnotations
+          && variables.newAnnotations[k] == variables.oldAnnotations[k]))
+  validations:
+  - expression: >-
+      request.operation != 'CREATE' || variables.isController
+      || !('rcdr.io/warned' in variables.newAnnotations)
+    message: >-
+      rcdr.io/warned is set only by the RCDR controller
+      (system:serviceaccount:{{ include "rcdr.ns" . }}:{{ .Values.namePrefix }}-ctrl); creating a Pod with it
+      preset is denied.
+    reason: Forbidden
+  - expression: >-
+      request.operation != 'UPDATE' || variables.isController
+      || !variables.warnedChanged
+    message: >-
+      rcdr.io/warned may only be changed by the RCDR controller
+      (system:serviceaccount:{{ include "rcdr.ns" . }}:{{ .Values.namePrefix }}-ctrl).
+    reason: Forbidden
+  - expression: >-
+      request.operation != 'UPDATE' || !variables.isController
+      || (variables.otherAnnotationsSame
+        && variables.newLabels == variables.oldLabels
+        && variables.newFinalizers == variables.oldFinalizers)
+    message: >-
+      The RCDR controller may only change the rcdr.io/warned annotation;
+      other annotation, label or finalizer changes are denied.
+    reason: Forbidden
+---
+apiVersion: {{ $vapApi }}
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Values.namePrefix }}-warned-guard
+  labels: {app: {{ .Values.namePrefix }}}
+spec:
+  policyName: {{ .Values.namePrefix }}-warned-guard
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+      - key: kubernetes.io/metadata.name
+        operator: In
+        values: [{{ include "rcdr.ns" . | quote }}]
+    objectSelector: {}
+{{- end }}

@@ -1,0 +1,162 @@
+{{- $csr := eq .Values.agent.identity "perNodeCSR" -}}
+{{- $enabled := .Values.agent.enabled -}}
+{{- /* Phase93: estimator-only controller mounts no token/CA/TLS
+       Secrets and gets no CSR/discovery env; prevAgentCA appends a
+       second trust file to CA_FILE (dual-trust rotation window). */ -}}
+{{- $prevAgent := "" -}}
+{{- if .Values.rotation.prevAgentCA -}}{{- $prevAgent = ",/etc/rcdr-prev-agent-ca/ca.crt" -}}{{- end -}}
+{{- /* Controller Deployment phase91 (was 2 bare Pods): replicas=2,
+       leader election via Lease, rolling update maxSurge=0 /
+       maxUnavailable=1 so there are never 3 replicas (rotation skew
+       beyond 2 UNTESTED) and never 0. Policy change = helm upgrade,
+       no manual Pod delete (phase90 bare-Pod pain removed).
+       POD_NAME/NODE_NAME from fieldRef: identity unique per Pod.
+       No readiness probe: scratch image, no HTTP/exec probe exists;
+       rollout readiness = container Running, labelled in README.
+       Lease is chart-owned so helm uninstall deletes it with the
+       release. Chart claims ONLY leaseDurationSeconds (same 5 the
+       controller writes) and no labels: Helm v4 server-side apply
+       conflicts on holderIdentity/labels the controller owns
+       (found live run4: upgrade failed, 2 conflicts). Controller
+       acquires the empty-holder Lease by update. */ -}}
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata: {name: {{ .Values.namePrefix }}-lease, namespace: {{ include "rcdr.ns" . }}}
+spec:
+  leaseDurationSeconds: 5
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ .Values.namePrefix }}-ctrl, namespace: {{ include "rcdr.ns" . }}, labels: {app: {{ .Values.namePrefix }}}}
+spec:
+  replicas: {{ .Values.controller.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  selector: {matchLabels: {app: {{ .Values.namePrefix }}, role: ctrl}}
+  template:
+    metadata: {labels: {app: {{ .Values.namePrefix }}, role: ctrl}}
+    spec:
+      terminationGracePeriodSeconds: 1
+{{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+{{- range . }}
+      - {name: {{ . }}}
+{{- end }}
+{{- end }}
+      serviceAccountName: {{ .Values.namePrefix }}-ctrl
+      automountServiceAccountToken: true
+{{- with .Values.controller.priorityClassName }}
+      priorityClassName: {{ . }}
+{{- end }}
+      tolerations:
+      # Keep warning when a node is disk-pressured (leg B lesson).
+      - {key: node.kubernetes.io/disk-pressure, operator: Exists, effect: NoSchedule}
+      topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: {{ .Values.namePrefix }}, role: ctrl}}}
+      containers:
+      - name: controller
+        image: {{ include "rcdr.image" .Values.controller.image }}
+        imagePullPolicy: {{ .Values.controller.image.pullPolicy }}
+        env:
+        - name: POD_NAME
+          valueFrom: {fieldRef: {fieldPath: metadata.name}}
+        - name: NODE_NAME
+          valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+        - {name: DYNAMIC_TARGETS, value: "1"}
+        - {name: TARGET_MODE, value: "watch"}
+        - {name: TARGET_LABEL_SELECTOR, value: {{ .Values.targetLabelSelector | quote }}}
+        - {name: TARGET_NAMESPACES, value: {{ include "rcdr.targetNamespaces" . | quote }}}
+        - {name: DEFAULT_WARN_GROWTH_MIB, value: {{ printf "%d" (int .Values.policy.defaultWarnGrowthMiB) | quote }}}
+        - {name: POLICY_MIN_WARN_GROWTH_MIB, value: {{ printf "%d" (int .Values.policy.minWarnGrowthMiB) | quote }}}
+        - {name: POLICY_MAX_WARN_ABS_BYTES, value: {{ printf "%d" (int .Values.policy.maxWarnAbsBytes) | quote }}}
+        - {name: SHARED_WARNED, value: "1"}
+        - {name: SHARED_WARNED_KEY_FILE, value: "/etc/rcdr-warned-key/key"}
+        - {name: SHARED_WARNED_KEY_PREV_FILE, value: "/etc/rcdr-warned-key/key_prev"}
+{{- if .Values.sharedWarned.allowV1 }}
+        - {name: SHARED_WARNED_ALLOW_V1, value: "1"}
+        - {name: SHARED_WARNED_ALLOW_V1_UNTIL_FILE, value: "/etc/rcdr-allow-v1/until"}
+{{- end }}
+        # DISCOVERY_NS is also the controller's own namespace identity
+        # (Lease, k8s client, summary): estimator tier needs it too.
+        # Strip removed it -> ns defaulted rcdr-lab, never leader,
+        # never warned (found live phase93 leg C run5).
+        - {name: DISCOVERY_NS, value: {{ include "rcdr.ns" . | quote }}}
+{{- if $enabled }}
+        - {name: DISCOVERY_SVC, value: {{ printf "%s-agent" .Values.namePrefix | quote }}}
+        - {name: DISCOVERY_SOURCE, value: "slice"}
+        - {name: DISCOVERY_MODE, value: "watch"}
+        - {name: AGENT_PORT, value: {{ printf "%d" (int .Values.controller.agentPortFallback) | quote }}}
+{{- if $csr }}
+        - {name: AGENT_NODE_ID_BIND, value: "1"}
+        - {name: CSR_SIGNER, value: "1"}
+        - {name: CSR_SIGNER_NAME, value: {{ include "rcdr.signerName" . | quote }}}
+        - {name: CSR_AGENT_USERNAME, value: {{ printf "system:serviceaccount:%s:%s-agent" (include "rcdr.ns" .) .Values.namePrefix | quote }}}
+        - {name: CSR_AGENT_NS, value: {{ include "rcdr.ns" . | quote }}}
+        - {name: CSR_AGENT_SVC_LABEL, value: {{ printf "svc=%s-agent" .Values.namePrefix | quote }}}
+        - {name: CSR_CA_CERT_FILE, value: "/etc/rcdr-agent-ca/ca.crt"}
+        - {name: CSR_CA_KEY_FILE, value: "/etc/rcdr-agent-ca/ca.key"}
+        - {name: CSR_CERT_TTL_S, value: {{ printf "%d" (int .Values.agent.certTtlSeconds) | quote }}}
+        - {name: TOKEN_FILE, value: "/etc/rcdr-token/token"}
+        - {name: CA_FILE, value: {{ printf "/etc/rcdr-agent-ca/ca.crt%s" $prevAgent | quote }}}
+{{- else }}
+        - {name: AGENT_TLS_SERVER_NAME, value: {{ printf "%s-agent" .Values.namePrefix | quote }}}
+        - {name: TOKEN_FILE, value: "/etc/rcdr-token/token"}
+        - {name: CA_FILE, value: {{ printf "/etc/rcdr-tls/ca.crt%s" $prevAgent | quote }}}
+{{- end }}
+        - {name: CLIENT_CERT_FILE, value: "/etc/rcdr-tls/client.crt"}
+        - {name: CLIENT_KEY_FILE, value: "/etc/rcdr-tls/client.key"}
+{{- end }}
+        - {name: CA_EXPIRY_WARN_DAYS, value: {{ printf "%d" (int .Values.rotation.caExpiryWarnDays) | quote }}}
+        - {name: STATE_FILE, value: "/state/state.json"}
+        - {name: LEADER_ELECTION, value: "1"}
+        - {name: LEASE_NAME, value: {{ printf "%s-lease" .Values.namePrefix | quote }}}
+        - {name: SUMMARY_MODE, value: "real"}
+        - {name: SUMMARY_NODES, value: "all"}
+        - {name: ESTIMATOR, value: "1"}
+        # phase92: no-exact baseline after 12s (estimator-only tier
+        # and agent-missing fallback; without this estimator never warns)
+        - {name: EST_NOEXACT, value: "1"}
+        - {name: EST_GATE, value: "sanity3"}
+        securityContext:
+          privileged: false
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          seccompProfile: {type: RuntimeDefault}
+          capabilities: {drop: [ALL]}
+          runAsUser: 65534
+          runAsNonRoot: true
+        volumeMounts:
+{{- if $enabled }}
+        - {name: token, mountPath: /etc/rcdr-token, readOnly: true}
+        - {name: tls, mountPath: /etc/rcdr-tls, readOnly: true}
+{{- if $csr }}
+        - {name: agent-ca, mountPath: /etc/rcdr-agent-ca, readOnly: true}
+{{- end }}
+{{- if .Values.rotation.prevAgentCA }}
+        - {name: prev-agent-ca, mountPath: /etc/rcdr-prev-agent-ca, readOnly: true}
+{{- end }}
+{{- end }}
+        - {name: wkey, mountPath: /etc/rcdr-warned-key, readOnly: true}
+{{- if .Values.sharedWarned.allowV1 }}
+        - {name: allowv1, mountPath: /etc/rcdr-allow-v1, readOnly: true}
+{{- end }}
+        - {name: state, mountPath: /state}
+        resources:
+{{- toYaml .Values.controller.resources | nindent 10 }}
+      volumes:
+{{- if $enabled }}
+      - {name: token, secret: {secretName: {{ include "rcdr.tokenSecretName" . }}}}
+      - {name: tls, secret: {secretName: {{ include "rcdr.ctrlTlsSecretName" . }}}}
+{{- if $csr }}
+      - {name: agent-ca, secret: {secretName: {{ include "rcdr.agentCaSecretName" . }}}}
+{{- end }}
+{{- if .Values.rotation.prevAgentCA }}
+      - {name: prev-agent-ca, secret: {secretName: {{ include "rcdr.prevAgentCaSecretName" . }}}}
+{{- end }}
+{{- end }}
+      - {name: wkey, secret: {secretName: {{ include "rcdr.warnedKeySecretName" . }}}}
+{{- if .Values.sharedWarned.allowV1 }}
+      - {name: allowv1, configMap: {name: {{ .Values.namePrefix }}-allow-v1}}
+{{- end }}
+      - {name: state, emptyDir: {}}

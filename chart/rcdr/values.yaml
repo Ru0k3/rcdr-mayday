@@ -1,0 +1,227 @@
+# RCDR chart values, phase97 leg B (k8s >=1.28; admission guard: v1 on >=1.30,
+# v1beta1 on 1.29 ONLY with feature gate ValidatingAdmissionPolicy=true;
+# stock 1.28/1.29 + admission.enabled=true fails render loud, or set
+# admission.enabled=false: guard-off exact + estimator live-proven on
+# stock 1.28.15, estimator also needs admission.enabled=false there).
+# ONE-COMMAND INSTALL (fresh namespace,
+# generated secrets + cert, no label step, no private values file):
+#
+#   helm install rcdr ./chart/rcdr -n rcdr-system --create-namespace
+#
+# Default images are public GHCR refs (built by .github/workflows/images.yml).
+# Pin digests for a fixed install: --set controller.image.digest=sha256:<hex>
+# --set agent.image.digest=sha256:<hex>. Or --set the image values to your own.
+# Everything else has a working default. v0.1 unchanged.
+# Serverless/OpenShift excluded.
+
+# Namespace: empty (default) = the Helm release namespace
+# (helm -n ... --create-namespace). Set only to override; keep it
+# equal to helm -n so release records live with the objects.
+namespace: ""
+
+# Private registry pull secrets (phase92 audit): names of existing
+# docker-registry Secrets in the install namespace, applied to both
+# controller and agent Pod specs.
+imagePullSecrets: []
+
+# Name prefix for every object (<prefix>-ctrl, <prefix>-agent, ...)
+# and the app=<prefix> label. Must be a DNS label (render fails
+# otherwise): it becomes object names and the CSR signerName.
+namePrefix: rcdr
+
+controller:
+  image:
+    repository: ghcr.io/ru0k3/rcdr-controller
+    tag: "latest"
+    # digest: "sha256:<64 hex>" pins exactly (phase92 registry test);
+    # when set, tag is ignored in the rendered image reference.
+    digest: ""
+    pullPolicy: IfNotPresent
+  replicas: 2
+  # PriorityClass (phase96 leg B/C merge). Default system-cluster-critical
+  # (built into every cluster): on a DiskPressure node kubelet evicts
+  # low-priority Pods first, and leg B saw 831-1134 evicted RCDR Pods at
+  # default priority - RCDR died exactly when it must warn. With this
+  # class: 0 evicted, WARN 0.285s exact on the same node. Empty default
+  # was rejected: most users would never set it and keep the bug.
+  # Restricted clusters (phase97 leg A, tested): plain RBAC does
+  # NOT block system classes. A restricted installer SA created a
+  # system-cluster-critical Pod (priority 2000000000) even with
+  # `auth can-i use priorityclasses/system-cluster-critical` = no.
+  # Only admission/quota policy blocks it (tested: ResourceQuota
+  # scopeSelector pods=0 and a ValidatingAdmissionPolicy denying
+  # system-* in the namespace; both Forbidden at Pod create).
+  # WARNING: `helm install` WITHOUT --wait then still exits 0 with
+  # 0 Pods (Deployment/DaemonSet exist, FailedCreate events only).
+  # It does NOT fail loud. Install with --wait, or check Pods.
+  # The chart cannot auto-fallback: it cannot see your admission
+  # policy. Fallback: set this AND agent.priorityClassName to ""
+  # (cluster default, eviction risk returns) or to your own
+  # PriorityClass name. Fallback live install: pending (phase97
+  # leg A attempt hit node DiskPressure evictions, not priority).
+  # Same for agent below.
+  priorityClassName: "system-cluster-critical"
+  # AGENT_PORT env: discovery fallback only; EndpointSlice port wins.
+  agentPortFallback: 8080
+  resources:
+    requests: {cpu: 5m, memory: 16Mi}
+    limits: {cpu: 200m, memory: 96Mi, ephemeral-storage: 256Mi}
+
+agent:
+  # enabled=false = estimator-only tier (phase92 PSA, phase93 strip):
+  # no agent DaemonSet/Service/SA, no CSR signer RBAC, no agent CA /
+  # client CA / ctrl TLS / token Secrets, controller mounts none of
+  # them (warned-key only). Controller still installs (PSA
+  # restricted safe) and warns from kubelet summary estimator.
+  # Exact tier off. Switching back to true regenerates token + CA
+  # group (warned-key reused, annotations stay valid); agents get
+  # fresh certs via CSR. Switching to false deletes those Secrets
+  # on upgrade (privilege reduction is the point).
+  enabled: true
+  # Identity: perNodeCSR (DEFAULT, phase91 leg B integrated): each
+  # agent makes its key in-Pod, controller signer issues a cert with
+  # SAN = its node name only after checking the apiserver-attested
+  # Pod runs on that node. No agent cert Secret exists; agent CA key
+  # lives only in the controller Secret. Needs the extra CSR RBAC
+  # rendered in this mode (agent SA: create/get/delete CSRs;
+  # controller: approve/sign scoped to signerName rcdr.io/agent-<prefix>).
+  # shared: one shared agent cert Secret for all nodes (phase90/91A).
+  # Weaker: stolen shared key+token can fake node_id. Opt-out only
+  # for clusters where CSR API/RBAC is not allowed.
+  # Switching identity on an existing release: NOT an in-place
+  # upgrade (secret set differs, render fails loud on partial set).
+  # Uninstall + reinstall; warned-key rotates, old rcdr.io/warned
+  # annotations then fail MAC and Pods may re-warn once. Labelled.
+  identity: perNodeCSR
+  certTtlSeconds: 86400      # per-node cert TTL (signer-enforced)
+  certRenewBeforeSeconds: 3600
+  # Rolling agent restart (phase94): DaemonSet RollingUpdate.
+  # maxUnavailable=1 (default, live-proven phase94 leg A) rolls one
+  # node at a time, so ready agents never hit zero on a >=2-node
+  # cluster. Raising it on a small cluster can open a zero-agent
+  # exact-tier gap; the proof covers 1 only.
+  rollingUpdateMaxUnavailable: 1
+  # Seconds a new agent must stay Ready before the next node rolls
+  # (DaemonSet minReadySeconds). Default 5 (phase96 leg B; was 0 with
+  # docs saying use 5-10 - default now matches the advice). Slows a
+  # bad rollout so a crash-looping agent cannot sweep every node.
+  priorityClassName: "system-cluster-critical"  # see controller.priorityClassName
+  minReadySeconds: 5
+  image:
+    repository: ghcr.io/ru0k3/rcdr-agent
+    tag: "latest"
+    digest: ""
+    pullPolicy: IfNotPresent
+  # Service port + container port + TOTALS_PORT.
+  port: 8080
+  # ALLOW_NS env. Empty = install namespace. Comma list for more;
+  # extra namespaces need controller RBAC there (not rendered).
+  allowNamespace: ""
+  # Extra tolerations appended to defaults (control-plane/master/
+  # disk-pressure) for tainted nodes added later (phase92 audit).
+  tolerations: []
+  # Optional nodeSelector for the agent DaemonSet.
+  nodeSelector: {}
+  # Host paths the agent reads (readOnly). containerd default is the
+  # kind/containerd path; k3s: /var/lib/rancher/k3s/agent/containerd.
+  # type: Directory on purpose: wrong path fails loud, not silent.
+  hostPaths:
+    kubelet: /var/lib/kubelet
+    logs: /var/log/pods
+    containerd: /var/lib/containerd
+  resources:
+    requests: {cpu: 5m, memory: 16Mi}
+    limits: {cpu: 200m, memory: 96Mi, ephemeral-storage: 256Mi}
+
+# TARGET_NAMESPACES env. Empty = [install namespace]. Listing other
+# namespaces does NOT grant RBAC there (Role covers install ns only).
+targetNamespaces: []
+targetLabelSelector: "rcdr.io/target=true"
+
+# Mixed-rollout allow-v1 window (phase90). Default OFF. allowV1=true
+# REQUIRES allowV1Until (unix seconds, render fails without): stored
+# in a ConfigMap, restart re-reads same deadline, never re-arms 1h.
+sharedWarned:
+  allowV1: false
+  allowV1Until: ""
+
+policy:
+  defaultWarnGrowthMiB: 45
+  minWarnGrowthMiB: 5
+  maxWarnAbsBytes: 83886080
+
+# Secrets, three modes per secret:
+#  1. generate: true (DEFAULT): chart generates token + warned key
+#     + CAs/certs at install (perNodeCSR: agent CA for the signer +
+#     separate client CA + controller client cert, 5 Secrets;
+#     shared: one CA + shared agent cert + client cert, 4 Secrets).
+#     On upgrade it LOOKS UP
+#     the existing Secrets and reuses them byte-for-byte, so a
+#     policy upgrade never rotates keys under running Pods.
+#     `helm template` output then contains real generated secrets:
+#     do not share/commit template output.
+#  2. existingSecret: <name>: chart renders no Secret, Pods mount
+#     yours (must carry exactly the keys named below).
+#  3. generate: false: use the string values below from a private
+#     values file. Render FAILS if a REPLACE_ME placeholder remains.
+secrets:
+  generate: true
+  token:                # keys: token, token_prev
+    create: true
+    existingSecret: ""
+    token: "REPLACE_ME_AGENT_TOKEN"
+    tokenPrev: "REPLACE_ME_AGENT_TOKEN"
+  warnedKey:            # keys: key, key_prev (>=16 bytes each)
+    create: true
+    existingSecret: ""
+    key: "REPLACE_ME_WARNED_KEY_AT_LEAST_16_BYTES"
+    keyPrev: ""
+  agentTls:             # shared mode ONLY. keys: tls.crt, tls.key, ca.crt
+    create: true        # SAN must be DNS:<prefix>-agent (shared)
+    existingSecret: ""
+    tlsCrt: "REPLACE_ME_PEM_SHARED_AGENT_CERT"
+    tlsKey: "REPLACE_ME_PEM_AGENT_KEY"
+    caCrt: "REPLACE_ME_PEM_CA_CERT"
+  agentCa:              # perNodeCSR ONLY, controller ONLY (signer).
+    create: true        # keys: ca.crt, ca.key. NEVER mount on agents.
+    existingSecret: ""
+    caCrt: "REPLACE_ME_PEM_AGENT_CA_CERT"
+    caKey: "REPLACE_ME_PEM_AGENT_CA_KEY"
+  clientCa:             # perNodeCSR ONLY, agents mount this (cert only).
+    create: true        # keys: ca.crt (separate client CA)
+    existingSecret: ""
+    caCrt: "REPLACE_ME_PEM_CLIENT_CA_CERT"
+  ctrlTls:              # keys: ca.crt, client.crt, client.key
+    create: true
+    existingSecret: ""
+    caCrt: "REPLACE_ME_PEM_CA_CERT"
+    clientCrt: "REPLACE_ME_PEM_CLIENT_CERT"
+    clientKey: "REPLACE_ME_PEM_CLIENT_KEY"
+
+admission:
+  # ValidatingAdmissionPolicy + Binding guarding rcdr.io/warned.
+  # phase91: Binding matches by namespace NAME only
+  # (kubernetes.io/metadata.name, set by k8s itself) + matchCondition.
+  # No namespace label step: the phase90 silent-off label trap is gone.
+  enabled: true
+
+# CA rotation dual-trust window (phase93). Generated CAs live 365d;
+# controller+agent log ca-expiry at startup and ca-expiry-warn when
+# days left < caExpiryWarnDays. To rotate without an exact-tier gap:
+#   1. Set prevAgentCA = OLD agent CA cert PEM and prevClientCA =
+#      OLD client CA cert PEM (certs only, public material), and
+#      replace agent-ca/client-ca/ctrl-tls Secrets with the NEW set.
+#   2. helm upgrade; Deployment + DaemonSet roll themselves and
+#      agents re-CSR under the new CA (never delete all agent Pods
+#      at once). Controller trusts old OR new agent CA; agents trust old
+#      OR new client CA, so either side can flip first.
+#   3. Once all agents hold new-CA certs, helm upgrade with
+#      --set rotation.prevAgentCA= --set rotation.prevClientCA=
+#      (explicit empty; plain upgrade reuses previous values and
+#      keeps prev trust, found live phase93 leg C).
+# Empty (default) = single-CA trust, exactly as before. Setting a
+# prev CA while agent.enabled=false fails the render (unused).
+rotation:
+  prevAgentCA: ""
+  prevClientCA: ""
+  caExpiryWarnDays: 30

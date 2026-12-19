@@ -1,0 +1,18 @@
+{{- if .Values.sharedWarned.allowV1 }}
+{{- if not .Values.sharedWarned.allowV1Until }}
+{{- fail "sharedWarned.allowV1=true requires sharedWarned.allowV1Until (unix seconds): the deadline is stored in this ConfigMap so a controller restart never re-arms a fresh 1h allow-v1 window" }}
+{{- end }}
+# Allow-v1 deadline, stored OUTSIDE the Pod spec (phase90): both
+# controllers mount this and read SHARED_WARNED_ALLOW_V1_UNTIL_FILE
+# at startup. Restart = same deadline. Changing it takes effect on
+# next controller restart (no live reload). printf %d, not quote:
+# quote renders big ints in sci notation (83886080 -> 8.388608e+07,
+# found live phase90 when the controller refused to start). Delete the window by
+# setting sharedWarned.allowV1=false and upgrading (Deployment
+# rolls the Pods).
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ .Values.namePrefix }}-allow-v1, namespace: {{ include "rcdr.ns" . }}, labels: {app: {{ .Values.namePrefix }}}}
+data:
+  until: {{ printf "%d" (int .Values.sharedWarned.allowV1Until) | quote }}
+{{- end }}

@@ -1,0 +1,136 @@
+{{- if .Values.agent.enabled }}
+{{- /* Agent DaemonSet phase91 final: 1 Pod/node incl. control-plane,
+       NODE_ID=spec.nodeName. Default perNodeCSR: key made in-Pod
+       (emptyDir), cert SAN=node name via controller CSR signer,
+       agent SA token automounted for the CSR only. shared opt-out:
+       shared cert Secret SAN=<prefix>-agent, no SA token.
+       Selector has DS-only label rcdr.io/agent-ds so a bare Pod with
+       only svc= is never adopted/deleted by the DaemonSet (leg B
+       bug). NOTE: selector is immutable: upgrading a 0.3.0 release
+       needs one `kubectl delete ds <prefix>-agent` first, labelled.
+       Service selector svc=<prefix>-agent feeds EndpointSlice. */ -}}
+{{- $csr := eq .Values.agent.identity "perNodeCSR" -}}
+{{- /* Phase93 dual trust: prevClientCA appends a second trust file
+       to TLS_CLIENT_CA_FILE (old OR new client CA). */ -}}
+{{- $prevClient := "" -}}
+{{- if .Values.rotation.prevClientCA -}}{{- $prevClient = ",/etc/rcdr-prev-client-ca/ca.crt" -}}{{- end -}}
+apiVersion: v1
+kind: Service
+metadata: {name: {{ .Values.namePrefix }}-agent, namespace: {{ include "rcdr.ns" . }}, labels: {app: {{ .Values.namePrefix }}}}
+spec:
+  selector: {svc: {{ .Values.namePrefix }}-agent}
+  ports: [{name: agent, port: {{ .Values.agent.port }}, targetPort: {{ .Values.agent.port }}}]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: {{ .Values.namePrefix }}-agent, namespace: {{ include "rcdr.ns" . }}, labels: {app: {{ .Values.namePrefix }}}}
+spec:
+  selector: {matchLabels: {svc: {{ .Values.namePrefix }}-agent, rcdr.io/agent-ds: "true"}}
+  minReadySeconds: {{ int .Values.agent.minReadySeconds }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: {{ int .Values.agent.rollingUpdateMaxUnavailable }}}
+  template:
+    metadata: {labels: {app: {{ .Values.namePrefix }}, svc: {{ .Values.namePrefix }}-agent, rcdr.io/agent-ds: "true"}}
+    spec:
+      terminationGracePeriodSeconds: 1
+{{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+{{- range . }}
+      - {name: {{ . }}}
+{{- end }}
+{{- end }}
+      hostUsers: false
+{{- if $csr }}
+      serviceAccountName: {{ .Values.namePrefix }}-agent
+      automountServiceAccountToken: true
+{{- else }}
+      automountServiceAccountToken: false
+{{- end }}
+{{- with .Values.agent.priorityClassName }}
+      priorityClassName: {{ . }}
+{{- end }}
+      tolerations:
+      - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      - {key: node-role.kubernetes.io/master, operator: Exists, effect: NoSchedule}
+      # RCDR must keep measuring exactly when a node is disk-pressured.
+      - {key: node.kubernetes.io/disk-pressure, operator: Exists, effect: NoSchedule}
+{{- with .Values.agent.tolerations }}
+{{- toYaml . | nindent 6 }}
+{{- end }}
+{{- with .Values.agent.nodeSelector }}
+      nodeSelector:
+{{- toYaml . | nindent 8 }}
+{{- end }}
+      containers:
+      - name: agent
+        image: {{ include "rcdr.image" .Values.agent.image }}
+        imagePullPolicy: {{ .Values.agent.image.pullPolicy }}
+        env:
+        - name: NODE_ID
+          valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+{{- if $csr }}
+        - name: POD_NAME
+          valueFrom: {fieldRef: {fieldPath: metadata.name}}
+        - name: POD_UID
+          valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+{{- end }}
+        - {name: TOTALS_PORT, value: {{ printf "%d" (int .Values.agent.port) | quote }}}
+        - {name: SELF_S, value: "1"}
+        - {name: TOKEN_FILE, value: "/etc/rcdr-token/token"}
+        - {name: TOKEN_PREV_FILE, value: "/etc/rcdr-token/token_prev"}
+        - {name: ALLOW_NS, value: {{ include "rcdr.allowNamespace" . | quote }}}
+{{- if $csr }}
+        - {name: CSR_MODE, value: "1"}
+        - {name: CSR_SIGNER_NAME, value: {{ include "rcdr.signerName" . | quote }}}
+        - {name: CSR_LABEL_APP, value: {{ .Values.namePrefix | quote }}}
+        - {name: CERT_RENEW_BEFORE_S, value: {{ printf "%d" (int .Values.agent.certRenewBeforeSeconds) | quote }}}
+        - {name: TLS_CERT_FILE, value: "/etc/rcdr-agent-tls/tls.crt"}
+        - {name: TLS_KEY_FILE, value: "/etc/rcdr-agent-tls/tls.key"}
+        - {name: TLS_CLIENT_CA_FILE, value: {{ printf "/etc/rcdr-client-ca/ca.crt%s" $prevClient | quote }}}
+{{- else }}
+        - {name: TLS_CERT_FILE, value: "/etc/rcdr-tls/tls.crt"}
+        - {name: TLS_KEY_FILE, value: "/etc/rcdr-tls/tls.key"}
+        - {name: TLS_CLIENT_CA_FILE, value: {{ printf "/etc/rcdr-tls/ca.crt%s" $prevClient | quote }}}
+{{- end }}
+        - {name: CA_EXPIRY_WARN_DAYS, value: {{ printf "%d" (int .Values.rotation.caExpiryWarnDays) | quote }}}
+        ports: [{containerPort: {{ .Values.agent.port }}}]
+        readinessProbe: {tcpSocket: {port: {{ .Values.agent.port }}}, periodSeconds: 1, failureThreshold: 30}
+        securityContext:
+          privileged: false
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          seccompProfile: {type: RuntimeDefault}
+          capabilities: {drop: [ALL]}
+          runAsUser: 0
+        volumeMounts:
+        - {name: kubelet, mountPath: /host/kubelet, readOnly: true}
+        - {name: logs, mountPath: /host/logs, readOnly: true}
+        - {name: containerd, mountPath: /host/containerd, readOnly: true}
+        - {name: token, mountPath: /etc/rcdr-token, readOnly: true}
+{{- if $csr }}
+        - {name: client-ca, mountPath: /etc/rcdr-client-ca, readOnly: true}
+        - {name: agent-tls, mountPath: /etc/rcdr-agent-tls}
+{{- else }}
+        - {name: tls, mountPath: /etc/rcdr-tls, readOnly: true}
+{{- end }}
+{{- if .Values.rotation.prevClientCA }}
+        - {name: prev-client-ca, mountPath: /etc/rcdr-prev-client-ca, readOnly: true}
+{{- end }}
+        resources:
+{{- toYaml .Values.agent.resources | nindent 10 }}
+      volumes:
+      - {name: kubelet, hostPath: {path: {{ .Values.agent.hostPaths.kubelet }}, type: Directory}}
+      - {name: logs, hostPath: {path: {{ .Values.agent.hostPaths.logs }}, type: Directory}}
+      - {name: containerd, hostPath: {path: {{ .Values.agent.hostPaths.containerd }}, type: Directory}}
+      - {name: token, secret: {secretName: {{ include "rcdr.tokenSecretName" . }}}}
+{{- if $csr }}
+      - {name: client-ca, secret: {secretName: {{ include "rcdr.clientCaSecretName" . }}}}
+      - {name: agent-tls, emptyDir: {}}
+{{- else }}
+      - {name: tls, secret: {secretName: {{ include "rcdr.agentTlsSecretName" . }}}}
+{{- end }}
+{{- if .Values.rotation.prevClientCA }}
+      - {name: prev-client-ca, secret: {secretName: {{ include "rcdr.prevClientCaSecretName" . }}}}
+{{- end }}
+{{- end }}

@@ -1,0 +1,76 @@
+{{- /* Render-time validation (phase91 final audit): bad values fail
+       loud here instead of crash-looping Pods or silently weakening
+       the warn policy. Renders no objects. */ -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .Values.namePrefix) -}}
+{{- fail (printf "namePrefix %q must be a DNS label (lowercase letters, digits, dashes): it becomes object names and the CSR signerName" .Values.namePrefix) -}}
+{{- end -}}
+{{- if not (has .Values.agent.identity (list "perNodeCSR" "shared")) -}}
+{{- fail (printf "agent.identity %q: want perNodeCSR (default) or shared" .Values.agent.identity) -}}
+{{- end -}}
+{{- if or (lt (int .Values.controller.replicas) 1) (gt (int .Values.controller.replicas) 2) -}}
+{{- fail "controller.replicas must be 1 or 2 (2 = leader+standby, tested; >2 rotation/lease skew UNTESTED, refused)" -}}
+{{- end -}}
+{{- if or (lt (int .Values.agent.port) 1) (gt (int .Values.agent.port) 65535) -}}
+{{- fail "agent.port must be 1..65535" -}}
+{{- end -}}
+{{- if le (int .Values.policy.minWarnGrowthMiB) 0 -}}
+{{- fail "policy.minWarnGrowthMiB must be > 0" -}}
+{{- end -}}
+{{- if lt (int .Values.policy.defaultWarnGrowthMiB) (int .Values.policy.minWarnGrowthMiB) -}}
+{{- fail "policy.defaultWarnGrowthMiB must be >= policy.minWarnGrowthMiB (else every Pod annotation is clamped up silently)" -}}
+{{- end -}}
+{{- if le (int .Values.policy.maxWarnAbsBytes) 0 -}}
+{{- fail "policy.maxWarnAbsBytes must be > 0" -}}
+{{- end -}}
+{{- if eq .Values.agent.identity "perNodeCSR" -}}
+{{- if or (lt (int .Values.agent.certTtlSeconds) 30) (gt (int .Values.agent.certTtlSeconds) 604800) -}}
+{{- fail "agent.certTtlSeconds must be 30..604800 (signer-enforced range)" -}}
+{{- end -}}
+{{- if or (le (int .Values.agent.certRenewBeforeSeconds) 0) (gt (mul 2 (int .Values.agent.certRenewBeforeSeconds)) (int .Values.agent.certTtlSeconds)) -}}
+{{- fail "agent.certRenewBeforeSeconds must be > 0 and <= certTtlSeconds/2 (renewal safety margin, phase92 audit)" -}}
+{{- end -}}
+{{- end -}}
+{{- range $img := list .Values.controller.image .Values.agent.image -}}
+{{- if not $img.repository -}}{{- fail "image.repository must not be empty" -}}{{- end -}}
+{{- if and $img.digest (not (regexMatch "^sha256:[0-9a-f]{64}$" $img.digest)) -}}
+{{- fail (printf "image.digest %q must be sha256:<64 lowercase hex>" $img.digest) -}}{{- end -}}
+{{- if and (not $img.digest) (not $img.tag) -}}{{- fail "image.tag must not be empty when image.digest is unset" -}}{{- end -}}
+{{- end -}}
+{{- range $img := list .Values.controller.image .Values.agent.image -}}
+{{- if contains "@" $img.repository -}}{{- fail "image.repository must not contain @digest; use image.digest" -}}{{- end -}}
+{{- $lastSeg := last (splitList "/" $img.repository) -}}
+{{- if contains ":" $lastSeg -}}{{- fail "image.repository must not contain :tag; use image.tag or image.digest" -}}{{- end -}}
+{{- if and $img.tag (not (regexMatch "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$" (printf "%v" $img.tag))) -}}
+{{- fail (printf "image.tag %q is not a valid Docker tag" $img.tag) -}}{{- end -}}
+{{- if not (has $img.pullPolicy (list "Always" "IfNotPresent" "Never")) -}}
+{{- fail (printf "image.pullPolicy %q must be Always, IfNotPresent or Never" $img.pullPolicy) -}}{{- end -}}
+{{- end -}}
+{{- /* Phase93 rotation values. */ -}}
+{{- if or (lt (int .Values.rotation.caExpiryWarnDays) 0) (gt (int .Values.rotation.caExpiryWarnDays) 3650) -}}
+{{- fail "rotation.caExpiryWarnDays must be 0..3650" -}}
+{{- end -}}
+{{- $agentEnabled := .Values.agent.enabled -}}
+{{- range $prev := list .Values.rotation.prevAgentCA .Values.rotation.prevClientCA -}}
+{{- if and $prev (not $agentEnabled) -}}
+{{- fail "rotation.prevAgentCA/prevClientCA set but agent.enabled=false: prev CA would be unused in estimator-only tier; clear it" -}}
+{{- end -}}
+{{- if and $prev (not (contains "BEGIN CERTIFICATE" $prev)) -}}
+{{- fail "rotation.prevAgentCA/prevClientCA must be a PEM CA certificate (BEGIN CERTIFICATE...), cert only, never a key" -}}
+{{- end -}}
+{{- if and $prev (contains "PRIVATE KEY" $prev) -}}
+{{- fail "rotation.prevAgentCA/prevClientCA must not contain a private key" -}}
+{{- end -}}
+{{- end -}}
+{{- /* Phase94 rolling agent restart values. */ -}}
+{{- if lt (int .Values.agent.rollingUpdateMaxUnavailable) 1 -}}
+{{- fail "agent.rollingUpdateMaxUnavailable must be >= 1 (1 = one node at a time, live-proven no zero-agent gap; larger can gap small clusters)" -}}
+{{- end -}}
+{{- if or (lt (int .Values.agent.minReadySeconds) 0) (gt (int .Values.agent.minReadySeconds) 300) -}}
+{{- fail "agent.minReadySeconds must be 0..300" -}}
+{{- end -}}
+{{- /* Phase96 priority class values: empty = cluster default. */ -}}
+{{- range $pc := list .Values.controller.priorityClassName .Values.agent.priorityClassName -}}
+{{- if and $pc (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $pc)) -}}
+{{- fail (printf "priorityClassName %q must be a valid PriorityClass name or empty" $pc) -}}
+{{- end -}}
+{{- end -}}
