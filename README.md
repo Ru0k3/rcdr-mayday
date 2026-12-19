@@ -44,8 +44,7 @@ Numbers come from live tests. Each doc names the phase.
 - False 0, missed 0, duplicate 0 in the frozen holdouts.
   That is holdout truth, not a promise for every cluster.
 
-Serverless and OpenShift are out of scope. We do not claim
-them. MAYDAY v0.1 is unchanged by this repo.
+Serverless exact counting is out of scope. OpenShift exact tier needs an admin SCC grant, tested below. MAYDAY v0.1 is unchanged by this repo.
 
 ## Layout
 
@@ -70,3 +69,16 @@ docker build -f Dockerfile.controller -t rcdr-controller .
 cd agent && go test ./...
 cd ../controller && go test ./...
 ```
+
+## OpenShift SCC live verdict (19 Dec 2026)
+
+Tested live in Red Hat Developer Sandbox, project `ru0k3-dev`.
+Agent probe Pod was denied by SCC admission.
+`runAsUser: 0` was invalid.
+hostPath volumes were not allowed.
+restricted-v2 and similar SCCs were not usable for this agent shape.
+Verdict: exact agent tier does not run in a default sandbox project.
+It needs a cluster admin to grant a suitable SCC, for example hostaccess or a custom SCC.
+Without that grant, use estimator tier.
+Estimator warning is slower and delay is proof-bound in burst shapes.
+Serverless exact counting stays excluded and proof-bound.

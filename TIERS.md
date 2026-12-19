@@ -2,7 +2,7 @@
 
 Date: 19 Dec 2026. Simple English. Short sentences.
 Every number has a phase citation. No number, no claim.
-Serverless and OpenShift are excluded. We do not claim them.
+Serverless exact counting is excluded. OpenShift exact tier needs an admin SCC grant, tested below.
 MAYDAY v0.1 is unchanged. Code and chart live in this repo.
 No social post was made for this storage push.
 
@@ -149,5 +149,18 @@ SYS_PTRACE (Phase57 live, in UNIVERSAL-DESIGN.md).
    Works. Slow. Proof-bound delay. False risk labelled.
 3. Agent dead or stale: projection, then estimator.
    Automatic. No user action (Phase72).
-4. Serverless or OpenShift: excluded. No tier claimed.
+4. Serverless: exact tier excluded. OpenShift sandbox: exact tier denied by SCC, estimator tier only without admin grant.
    Do not install and hope. It is not tested.
+
+## OpenShift SCC live verdict (19 Dec 2026)
+
+Tested live in Red Hat Developer Sandbox, project `ru0k3-dev`.
+Agent probe Pod was denied by SCC admission.
+`runAsUser: 0` was invalid.
+hostPath volumes were not allowed.
+restricted-v2 and similar SCCs were not usable for this agent shape.
+Verdict: exact agent tier does not run in a default sandbox project.
+It needs a cluster admin to grant a suitable SCC, for example hostaccess or a custom SCC.
+Without that grant, use estimator tier.
+Estimator warning is slower and delay is proof-bound in burst shapes.
+Serverless exact counting stays excluded and proof-bound.

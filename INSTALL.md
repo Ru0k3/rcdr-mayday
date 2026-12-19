@@ -5,7 +5,7 @@ Every number below has a phase citation. No number, no claim.
 Nothing here is true until a test result says so.
 MAYDAY v0.1 is unchanged. Code and chart live in this repo.
 No social post was made for this storage push.
-Serverless and OpenShift are excluded. We do not claim them.
+Serverless exact counting is excluded. OpenShift exact tier needs an admin SCC grant, tested below.
 
 Chart: `rcdr` version **0.7.4**, appVersion `phase96`
 (`chart/rcdr/Chart.yaml`; phase97 leg A+B merged).
@@ -278,7 +278,7 @@ Delete one Pod at a time if you must restart agents by hand.
 - It does not delete Pods. RCDR warns. Deletion stays
   Tombstone plus Horizon, never estimate alone (adoption doc).
 - It does not run on serverless. Excluded by Krishna.
-- It does not claim OpenShift or SCC. Excluded, UNTESTED.
+- OpenShift SCC was tested live in sandbox `ru0k3-dev` on 19 Dec 2026 and denied the agent shape. See below.
 - Kubernetes versions: full chart live PASS on kind v1.37.0
   (WARN 0.526s, forge denied, Phase96 leg A) and mayday
   v1.37.3+k3s1 (holdout96). Stock v1.29.14: default install

@@ -5,7 +5,7 @@ Ranked by user care. Top = user cares most.
 Every number has a phase citation. No number, no claim.
 "Minimal drawbacks" means: what is left, users do not care.
 It does not mean we hide what is left.
-Serverless and OpenShift are excluded by Krishna.
+Serverless exact counting is excluded. OpenShift SCC verdict is tested below.
 They are not drawbacks. They are out of scope.
 MAYDAY v0.1 is unchanged. Code and chart live in this repo.
 No social post was made for this storage push.
@@ -183,3 +183,16 @@ Exact tier warns under 1s and installs in one command.
 Estimator tier works anywhere but is slow by proof.
 What is left is proof-bound, external, or UNTESTED.
 Nothing left is hidden. Nothing UNTESTED is claimed.
+
+## OpenShift SCC live verdict (19 Dec 2026)
+
+Tested live in Red Hat Developer Sandbox, project `ru0k3-dev`.
+Agent probe Pod was denied by SCC admission.
+`runAsUser: 0` was invalid.
+hostPath volumes were not allowed.
+restricted-v2 and similar SCCs were not usable for this agent shape.
+Verdict: exact agent tier does not run in a default sandbox project.
+It needs a cluster admin to grant a suitable SCC, for example hostaccess or a custom SCC.
+Without that grant, use estimator tier.
+Estimator warning is slower and delay is proof-bound in burst shapes.
+Serverless exact counting stays excluded and proof-bound.

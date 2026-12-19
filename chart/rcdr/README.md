@@ -9,7 +9,7 @@ helm install rcdr ./chart/rcdr -n rcdr-system --create-namespace
 Images `rcdr-go-ctrl:96` / `rcdr-go-agent:96` must be pullable by the
 cluster first (build + push/load, or `--set controller.image...` /
 `agent.image...`). That is the only prerequisite. v0.1 unchanged,
-nothing posted/pushed. Serverless/OpenShift excluded.
+nothing posted/pushed. Serverless exact excluded. OpenShift SCC tested, denied in sandbox.
 
 What phase91 changed vs phase90 chart (v0.2.0 → v0.3.0):
 
@@ -211,3 +211,16 @@ ranges fail loud. Live proof: phase91 REPORT.md (kind rcdr91h).
   Fallback live install is PENDING: the leg A attempt timed out
   on node DiskPressure evictions, not on priority. Do not read
   this section as a live fallback PASS.
+
+## OpenShift SCC live verdict (19 Dec 2026)
+
+Tested live in Red Hat Developer Sandbox, project `ru0k3-dev`.
+Agent probe Pod was denied by SCC admission.
+`runAsUser: 0` was invalid.
+hostPath volumes were not allowed.
+restricted-v2 and similar SCCs were not usable for this agent shape.
+Verdict: exact agent tier does not run in a default sandbox project.
+It needs a cluster admin to grant a suitable SCC, for example hostaccess or a custom SCC.
+Without that grant, use estimator tier.
+Estimator warning is slower and delay is proof-bound in burst shapes.
+Serverless exact counting stays excluded and proof-bound.
